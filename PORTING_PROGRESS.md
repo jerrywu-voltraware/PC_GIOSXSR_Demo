@@ -7,7 +7,7 @@
 - 「檔案 → 開啟紀錄檔…」以唯讀表格查看 `.sqlite` 並匯出 CSV；CSV 只含時間、10 個量測欄與 `pru_alert_meaning`。
 - 實機結果（使用者錄製）：200 ms 共 397 筆、0 失敗、每秒 4.89 筆；100 ms 共 487 筆、0 失敗、每秒 9.95 筆，相鄰間隔中位數 105 ms、最長 443 ms。
 - 自動測試 96 項與 `tests/ui_smoke.py` 通過。
-- 建置：`dist/v0.1.9/PC_GIOSXSR_Demo.exe`，41,044,325 bytes，SHA256 `3e1fb27336a5abf41a313b66459c2c4e01692d03859946ff560b1b80cae365b0`。`--ui-smoke` 讀回版本 0.1.9，`--ble-scan-smoke` 通過，內含程式碼與原始碼逐檔相符，隔離目錄的更新安裝測試通過。尚未發布到 GitHub。
+- 建置：`dist/v0.1.9/PC_GIOSXSR_Demo.exe`，41,044,325 bytes，SHA256 `3e1fb27336a5abf41a313b66459c2c4e01692d03859946ff560b1b80cae365b0`。`--ui-smoke` 讀回版本 0.1.9，`--ble-scan-smoke` 通過，內含程式碼與原始碼逐檔相符，隔離目錄的更新安裝測試通過。發布說明見 `releases/v0.1.9.md`。
 - 尚未驗證：數小時連續紀錄、實機斷電重連後恢復 100 ms、由 v0.1.8 實際升級到本版。
 
 ## Debug 工作台第一階段（2026-10-13）
