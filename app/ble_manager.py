@@ -82,6 +82,7 @@ class BleManager:
         self.device_names = {}
         self._connect_tasks = set()
         self._generation = 0
+        self._link_request = None
 
     # -------- 掃描 --------
     @staticmethod
@@ -214,6 +215,32 @@ class BleManager:
     @property
     def is_connected(self) -> bool:
         return self.client is not None and self.client.is_connected
+
+    # -------- 連線間隔 --------
+    def prefer_fast_link(self, fast: bool) -> None:
+        """Ask Windows 11 for the 15 ms connection interval, or for its default again.
+
+        One GATT read takes about two intervals, so the default (30-60 ms) cannot
+        keep up with 100 ms polling. Best effort: if this fails, reads are just slower.
+        """
+        if not self.is_connected:
+            return
+        try:
+            from winrt.windows.devices.bluetooth import BluetoothLEPreferredConnectionParameters as Preferred
+            device = self.client._backend._requester  # Bleak has no public API for this.
+            self._link_request = device.request_preferred_connection_parameters(
+                Preferred.throughput_optimized if fast else Preferred.balanced)
+            write_diagnostic(f"BLE link: requested {'throughput' if fast else 'balanced'} parameters, "
+                             f"status={self._link_request.status!r}")
+        except Exception as exc:
+            write_exception("BLE link: connection parameter request failed", exc)
+
+    def link_interval_ms(self) -> Optional[float]:
+        """Connection interval in use, or None if Windows does not report it."""
+        try:
+            return self.client._backend._requester.get_connection_parameters().connection_interval * 1.25
+        except Exception:
+            return None
 
     # -------- Services --------
     def services(self):

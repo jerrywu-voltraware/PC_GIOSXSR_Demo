@@ -17,6 +17,7 @@ from app.theme import apply_theme
 from app.windows.pru_test_page import PruTestPage
 from test_mobile_parity import FakeGatt
 from test_dynamic_card import model
+from test_recording_lifecycle import until
 
 ARTIFACTS = Path(__file__).resolve().parents[1] / 'artifacts' / 'ux_upgrade_20261013'
 
@@ -141,8 +142,16 @@ class DebugWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         destination = Path(self.temp.name) / 'session.csv'
         with patch('app.windows.pru_test_page.QFileDialog.getSaveFileName', return_value=(str(destination), '')):
             await self.page._export_csv()
-        self.assertTrue(destination.exists())
-        self.assertIn('persistent 024', destination.read_text(encoding='utf-8-sig'))
+        exported = destination.read_text(encoding='utf-8-sig')
+        self.assertTrue(exported.startswith('time,vrect_mv,'))
+        self.assertNotIn('persistent', exported)
+
+    async def test_record_status_mentions_only_a_real_backlog(self):
+        await self.c.start_recording(Path(self.temp.name) / 'backlog.sqlite')
+        for pending, shown in ((1, False), (9, False), (10, True)):
+            with patch.object(type(self.c.recorder), 'pending_count', pending):
+                self.page._render()
+                self.assertEqual('待寫' in self.page.record_status.text(), shown)
 
     async def test_recording_continues_while_frozen_and_page_hidden(self):
         path = Path(self.temp.name) / 'background.sqlite'
@@ -179,8 +188,7 @@ class DebugWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.c, 'start_recording', delayed), patch(
                 'app.windows.pru_test_page.QFileDialog.getSaveFileName', return_value=(str(path), '')):
             operation = self.page._toggle_recording()
-            await asyncio.sleep(0)
-            self.assertTrue(self.page.recording_busy)
+            await until(lambda: self.page.recording_busy)
             self.assertFalse(self.page.back_btn.isEnabled())
             waiter = asyncio.create_task(self.page.wait_recording_operation())
             await asyncio.sleep(0)
@@ -203,7 +211,7 @@ class DebugWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.c.recorder, 'export_csv', delayed), patch(
                 'app.windows.pru_test_page.QFileDialog.getSaveFileName', return_value=(str(destination), '')):
             operation = self.page._export_csv()
-            await asyncio.sleep(0)
+            await until(lambda: self.page._export_busy)
             waiter = asyncio.create_task(self.page.wait_recording_operation())
             await asyncio.sleep(0)
             self.assertFalse(waiter.done())

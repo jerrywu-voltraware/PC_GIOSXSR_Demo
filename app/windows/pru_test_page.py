@@ -14,6 +14,7 @@ from ..constants import PACKET_CONTROL, PACKET_STATIC_PARAMETER
 from ..pru_controller import PruController
 from ..version import APP_VERSION
 from .dynamic_info_card import DynamicInfoCard
+from .modal import run_modal
 from .pru_widgets import StaticInfoCard, EventLogCard, clock_text, set_badge
 
 
@@ -78,9 +79,9 @@ class PruTestPage(QWidget):
         self.live_btn.setCheckable(True)
         self.live_btn.toggled.connect(lambda on: self.controller and self.controller.set_live(on))
         self.interval_combo = QComboBox()
-        for text, interval in (('500 ms', .5), ('1 s', 1.), ('2 s', 2.)):
+        for text, interval in (('100 ms', .1), ('200 ms', .2), ('500 ms', .5), ('1 s', 1.), ('2 s', 2.)):
             self.interval_combo.addItem(text, interval)
-        self.interval_combo.setCurrentIndex(1)
+        self.interval_combo.setCurrentIndex(self.interval_combo.findData(1.))
         self.interval_combo.currentIndexChanged.connect(lambda: self.controller and self.controller.set_poll_interval(self.interval_combo.currentData()))
         for control in (self.record_btn, self.export_btn, self.freeze_btn, self.marker_btn):
             controls.addWidget(control)
@@ -255,7 +256,7 @@ class PruTestPage(QWidget):
         self._clear_snack()
         self.ptu_combo.setCurrentIndex(0)
         self.ctrl_combo.setCurrentIndex(0)
-        self.interval_combo.setCurrentIndex(1)
+        self.interval_combo.setCurrentIndex(self.interval_combo.findData(1.))
         self.static_card.reset()
         self.freeze_btn.setChecked(False)
         self.dynamic_card.details_btn.setChecked(False)
@@ -306,8 +307,8 @@ class PruTestPage(QWidget):
         path = None
         if not recording:
             proposed = Path.cwd() / f'pru-{datetime.now():%Y%m%d-%H%M%S}.sqlite'
-            path, _ = QFileDialog.getSaveFileName(self, '建立新的紀錄檔', str(proposed), 'PRU 紀錄 (*.sqlite)',
-                                                options=QFileDialog.Option.DontConfirmOverwrite)
+            path, _ = await run_modal(QFileDialog.getSaveFileName, self, '建立新的紀錄檔', str(proposed),
+                                      'PRU 紀錄 (*.sqlite)', options=QFileDialog.Option.DontConfirmOverwrite)
             if not path:
                 return
             if Path(path).exists():
@@ -345,8 +346,8 @@ class PruTestPage(QWidget):
         if not recorder or self._export_busy or self.recording_busy:
             return
         destination = Path(recorder.path).with_name(Path(recorder.path).stem + f'-export-{datetime.now():%H%M%S}.csv')
-        path, _ = QFileDialog.getSaveFileName(self, '匯出量測與事件 CSV', str(destination), 'CSV (*.csv)',
-                                            options=QFileDialog.Option.DontConfirmOverwrite)
+        path, _ = await run_modal(QFileDialog.getSaveFileName, self, '匯出量測 CSV', str(destination),
+                                  'CSV (*.csv)', options=QFileDialog.Option.DontConfirmOverwrite)
         if not path:
             return
         if Path(path).exists():
@@ -503,9 +504,9 @@ class PruTestPage(QWidget):
             minutes, seconds = divmod(rest, 60)
             title = '保存異常' if recorder_error else '紀錄中' if recording else '已停止'
             saved = f"量測 {recorder.sample_count} / 事件 {recorder.event_count}"
-            pending = getattr(recorder, 'pending_count', 0)
+            pending = getattr(recorder, 'pending_count', 0)  # One or two rows are always in flight.
             set_badge(self.record_status, f'{title} · {hours:02d}:{minutes:02d}:{seconds:02d} · 已寫入 {saved}' +
-                      (f' · 待寫 {pending}' if pending else ''), 'error' if recorder_error else 'success' if recording else 'muted')
+                      (f' · 待寫 {pending}' if pending >= 10 else ''), 'error' if recorder_error else 'success' if recording else 'muted')
             full_path = str(recorder.path)
             display_path = self.record_path.fontMetrics().elidedText(full_path, Qt.TextElideMode.ElideMiddle, max(200, self.width() - 90))
             self.record_path.setText('紀錄檔：' + display_path)

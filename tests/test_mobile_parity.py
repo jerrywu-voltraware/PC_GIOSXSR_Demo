@@ -60,6 +60,12 @@ class FakeGatt:
         async with self.operation("notify off"):
             pass
 
+    def prefer_fast_link(self, fast):
+        self.events.append(("fast link", fast))
+
+    def link_interval_ms(self):
+        return 15
+
     async def reconnect(self):
         async with self.operation("connect"):
             if self.fail_connects:
@@ -183,6 +189,27 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.c.set_live(True)
         self.assertEqual(self.c.failures, 0)
 
+    async def test_fast_polling_tolerates_failures_as_long_as_500_ms_polling(self):
+        await self.ready_paused()
+        self.c.set_poll_interval(.1)
+        self.ble.fail_reads = True
+        self.c.user_wants_live = True
+        self.c._maybe_loop = lambda: None  # Count reads here instead of in the loop.
+        for _ in range(24):
+            await self.c.refresh_dynamic()
+        self.assertEqual(self.c.live_state, "running")
+        for _ in range(3):
+            await self.c.refresh_dynamic()
+        self.assertEqual(self.c.live_state, "pausedFailures")
+        paused = [e for e in self.c.log if e.title == "收集已自動暫停"]
+        self.assertEqual([e.detail[:7] for e in paused], ["連續 25 次"])
+        for interval in (1, .1):  # Only a good read or the user resumes collection.
+            self.c.set_poll_interval(interval)
+            self.assertEqual(self.c.live_state, "pausedFailures")
+        self.ble.fail_reads = False
+        await self.c.refresh_dynamic()
+        self.assertEqual((self.c.live_state, self.c.failures), ("running", 0))
+
     async def test_background_and_poll_choices(self):
         await self.ready_paused()
         self.c.set_foreground(False)
@@ -192,8 +219,31 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.01)
         self.assertEqual(len(self.ble.events), count)
         self.c.set_poll_interval(.5)
-        self.c.set_poll_interval(.1)
+        self.c.set_poll_interval(.05)
         self.assertEqual(self.c.poll_interval, .5)
+
+    async def test_fast_link_is_used_only_for_100_ms_polling(self):
+        self.c.link_settle = 0
+        await self.ready_paused()
+
+        async def requests():
+            await asyncio.sleep(.01)
+            return [event[1] for event in self.ble.events if event[0] == "fast link"]
+
+        self.c.set_poll_interval(.2)
+        self.assertEqual(await requests(), [])
+        self.c.set_poll_interval(.1)
+        self.assertEqual(await requests(), [True])
+        self.assertEqual((self.c.log[0].title, self.c.log[0].detail), ("BLE 連線間隔", "目前 15 ms"))
+        self.c.on_disconnected()
+        await self.c._reconnect_task
+        self.assertEqual(await requests(), [True, True])
+        self.c.set_poll_interval(1)
+        self.assertEqual(await requests(), [True, True, False])
+        self.c.set_poll_interval(.1)
+        await requests()
+        await self.c.close()
+        self.assertEqual(await requests(), [True, True, False, True, False])
 
     async def test_reconnect_three_attempts_and_manual_retry(self):
         await self.ready_paused()

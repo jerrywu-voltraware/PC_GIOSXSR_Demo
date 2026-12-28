@@ -2,14 +2,18 @@
 from __future__ import annotations
 import asyncio
 from pathlib import Path
+import sqlite3
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QMessageBox, QLabel, QPushButton
+from PyQt6.QtGui import QAction, QIcon, QKeySequence
+from PyQt6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QMessageBox, QLabel, QPushButton, QFileDialog
 from qasync import asyncSlot
 from ..ble_manager import BleManager
 from ..constants import UUID_PRU_CONTROL
+from ..session_store import NotARecordingError, load_recording
 from ..updater import UpdateController
 from ..version import APP_VERSION
+from .modal import run_modal
+from .recording_viewer import RecordingViewer
 from .scan_page import ScanPage
 from .menu_page import MenuPage
 from .info_page import InfoPage
@@ -35,6 +39,10 @@ class MainWindow(QMainWindow):
         self._starting_ota = False
         self._disconnect_cleanup = None
         self.update_controller = UpdateController(self)
+        self.open_recording_action = QAction("開啟紀錄檔…", self)
+        self.open_recording_action.setShortcut(QKeySequence("Ctrl+O"))
+        self.open_recording_action.triggered.connect(self._open_recording)
+        self.menuBar().addMenu("檔案").addAction(self.open_recording_action)
         self.update_action = QAction("Check for updates", self)
         self.update_action.triggered.connect(lambda: self.update_controller.check_for_updates(manual=True))
         self.menuBar().addMenu("Help").addAction(self.update_action)
@@ -180,7 +188,7 @@ class MainWindow(QMainWindow):
     async def _start_ota(self):
         if self._starting_ota or self.recording_active or self._closing:
             return
-        confirmed = QMessageBox.question(self, "確認更新", "這將會讓設備進入 OTA 更新模式並斷開目前的連線。確定要繼續嗎？")
+        confirmed = await run_modal(QMessageBox.question, self, "確認更新", "這將會讓設備進入 OTA 更新模式並斷開目前的連線。確定要繼續嗎？")
         if confirmed != QMessageBox.StandardButton.Yes:
             return
         self._starting_ota = True
@@ -197,10 +205,44 @@ class MainWindow(QMainWindow):
             await self.ble.disconnect()
             self.stack.setCurrentWidget(self.scan_page)
         except Exception as exc:
-            QMessageBox.warning(self, "OTA 流程出錯", str(exc))
+            await run_modal(QMessageBox.warning, self, "OTA 流程出錯", str(exc))
         finally:
             self._starting_ota = False
             self.menu_page.setEnabled(True)
+
+    @asyncSlot()
+    async def _open_recording(self):
+        if self._closing:
+            return
+        path, _ = await run_modal(QFileDialog.getOpenFileName, self, "開啟紀錄檔", str(Path.cwd()),
+                                  "PRU 紀錄 (*.sqlite *.sqlite3);;所有檔案 (*)")
+        if path:
+            await self.open_recording(path)
+
+    async def open_recording(self, path):
+        """Load off the event loop, so polling and recording carry on."""
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+        try:
+            recording = await asyncio.to_thread(load_recording, path)
+        except Exception as exc:
+            if isinstance(exc, NotARecordingError):
+                reason = "這不是 PRU 紀錄檔。"
+            elif isinstance(exc, (OSError, sqlite3.OperationalError)):
+                reason = "讀不到檔案，請確認檔案存在、有讀取權限，且所在資料夾可寫入。"
+            else:
+                reason = "檔案已損壞，或不是 PRU 紀錄檔。"
+            error = f"{reason}\n\n{path}\n詳細資訊：{exc}"
+            recording = None
+        finally:
+            QApplication.restoreOverrideCursor()
+        if self._closing:
+            return None
+        if recording is None:
+            await run_modal(QMessageBox.warning, self, "無法開啟紀錄檔", error)
+            return None
+        viewer = RecordingViewer(recording, self)
+        viewer.show()
+        return viewer
 
     def _show_disconnect_ui(self):
         if self._closing or self._starting_ota:
@@ -240,6 +282,9 @@ class MainWindow(QMainWindow):
         self._session_timer.stop()
         self.stack.setEnabled(False)
         self._update_session_status()
+        viewers = self.findChildren(RecordingViewer)
+        for viewer in viewers:
+            viewer.hide()
         errors = []
         waiting_for_storage = self.pru_page.recording_busy or self.pru_page._export_busy
         try:
@@ -248,6 +293,12 @@ class MainWindow(QMainWindow):
                 errors.append(self.pru_page._record_error)
         except Exception as exc:
             errors.append(str(exc))
+        for viewer in viewers:
+            try:
+                await viewer.wait_export()
+                viewer.close()
+            except Exception as exc:
+                errors.append(str(exc))
         try:
             await self.ota_page.close_session()
             if self._disconnect_cleanup:
@@ -273,7 +324,7 @@ class MainWindow(QMainWindow):
             controller = self.pru_page.controller
             recorder = controller.recorder if controller else None
             path = f"\n紀錄檔：{recorder.path}" if recorder else ""
-            QMessageBox.warning(self, "結束時發生錯誤", "\n".join(errors) + path +
-                                "\n請保留紀錄檔檢查；失敗的資料不可視為已保存。")
+            await run_modal(QMessageBox.warning, self, "結束時發生錯誤", "\n".join(errors) + path +
+                            "\n請保留紀錄檔檢查；失敗的資料不可視為已保存。")
         self._closed = True
         self.close()

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .constants import ALERT_BIT_LABELS
+from .constants import ALERT_BIT_LABELS, DYNAMIC_ALERT_BIT_LABELS
 
 
 def get_bits_msb(byte_value: int) -> list[int]:
@@ -124,6 +124,14 @@ def parse_pru_dynamic(value: list[int] | bytes) -> PruDynamicInfo:
     info.tester_cmd = v[17]
     info.valid = True
     return info
+
+
+def dynamic_alert_text(alert: Optional[int]) -> str:
+    """Meaning of the dynamic packet's pru_alert byte (not the Notify alert byte)."""
+    if not isinstance(alert, int):
+        return ""
+    return ", ".join(label for bit, label in enumerate(DYNAMIC_ALERT_BIT_LABELS)
+                     if alert & (0x80 >> bit)) or "無警報"
 
 
 def parse_alert_byte(alert: int) -> list[str]:

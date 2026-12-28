@@ -2,6 +2,7 @@
 import asyncio
 import csv
 from contextlib import closing
+from datetime import datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -95,8 +96,11 @@ class RecorderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(matches[0]["raw_hex"], "80")
         self.assertEqual(recorder.query_events(query="% OR 1=1")[1], 0)
 
-    async def test_csv_includes_events_static_raw_and_protects_strings(self):
+    async def test_csv_contains_only_time_and_values_of_successful_readings(self):
         recorder = await self.recorder()
+        at = "2026-12-28T05:40:08.206+00:00"
+        recorder.record_sample(parse_pru_dynamic(sample(0xFC, 345, 678, 456, 789, -5, 100, 200, 300)), at=at)
+        recorder.record_sample(raw=b"\x80\x01", error="資料長度不足")
         recorder.record_sample(parse_pru_dynamic(sample(0, 10, 20)))
         recorder.record_static(parse_pru_static(bytes(20)))
         recorder.record_event("=HYPERLINK(1)", "  @SUM(1)", kind="marker", raw=b"\x80\x01")
@@ -104,15 +108,13 @@ class RecorderTests(unittest.IsolatedAsyncioTestCase):
         # Export while the session is still open performs a flush and a read snapshot.
         self.assertEqual(await recorder.export_csv(destination), destination)
         with destination.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
-        self.assertEqual([row["record_type"] for row in rows], ["metadata", "dynamic", "static", "event"])
-        self.assertEqual(rows[1]["vout_mv"], "")
-        self.assertEqual(rows[1]["validity"], "0")
-        self.assertEqual(rows[3]["title"], "'=HYPERLINK(1)")
-        self.assertEqual(rows[3]["detail"], "'  @SUM(1)")
-        self.assertEqual(rows[3]["raw_hex"], "80 01")
-        self.assertIsNone(json.loads(rows[2]["data_json"])["delta_r1_ohm"])
-        self.assertEqual(json.loads(rows[0]["data_json"])["device_address"], "AA:BB")
+            header, *rows = csv.reader(stream)
+        self.assertEqual(header, ["time", "vrect_mv", "irect_ma", "vout_mv", "iout_ma", "temperature_c",
+                                  "vrect_min_mv", "vrect_set_mv", "vrect_high_mv", "pru_alert",
+                                  "pru_alert_meaning", "tester_cmd"])
+        local = datetime.fromisoformat(at).astimezone().strftime("%Y-%m-%dT%H:%M:%S.206")
+        self.assertEqual(rows[0], [local, "3450", "678", "4560", "789", "-5", "1000", "2000", "3000", "128", "Over-voltage", "1"])
+        self.assertEqual([row[1:] for row in rows[1:]], [["100", "20", "", "", "", "", "", "", "128", "Over-voltage", "1"]])
         previous = destination.read_bytes()
         with self.assertRaises(FileExistsError):
             await recorder.export_csv(destination)

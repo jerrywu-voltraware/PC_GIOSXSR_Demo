@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -15,6 +15,8 @@ import queue
 import sqlite3
 import threading
 import time
+
+from .protocol import dynamic_alert_text
 
 
 def timestamp():
@@ -27,6 +29,105 @@ _OPTIONAL = {"vout_mv": 0x80, "iout_ma": 0x40, "temperature_c": 0x20,
              "vrect_min_mv": 0x10, "vrect_set_mv": 0x08, "vrect_high_mv": 0x04}
 _COLUMNS = ("record_type", "at", "monotonic", "raw_hex", "validity", "valid",
             "error", "title", "detail", "kind", "level", *_METRICS, "data_json")
+
+
+def _open_readonly(path):
+    path = Path(path).expanduser().resolve()
+    uri = path.as_uri()
+    if path.drive.startswith("\\\\"):
+        # SQLite rejects a server name as the URI authority; keep it in the path.
+        uri = "file:////" + uri[len("file://"):]
+    return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=1)
+
+
+def _local_time(at):
+    return datetime.fromisoformat(at).astimezone().replace(tzinfo=None)
+
+
+def _measurements(connection):
+    """One tuple per successful reading: local ISO time, then the metrics.
+
+    Shared by the CSV export and the recording viewer so both show the same data.
+    """
+    for at, *values in connection.execute(
+            f"SELECT at, {', '.join(_METRICS)} FROM records"
+            " WHERE record_type='dynamic' AND valid=1 ORDER BY id"):
+        # Keep the ISO "T": Excel shortens "date time.ms" cells to "40:08.2".
+        yield (_local_time(at).isoformat(timespec="milliseconds"), *values)
+
+
+class NotARecordingError(ValueError):
+    """A readable database that is not a PRU recording."""
+
+
+@dataclass(frozen=True)
+class Recording:
+    path: Path
+    device_name: str
+    started_at: datetime | None  # local time
+    duration_s: float
+    failed_count: int
+    rows: list  # see _measurements()
+
+
+def load_recording(path):
+    """Read a whole recording file without modifying it. Blocking."""
+    path = Path(path).expanduser().resolve()
+    with path.open("rb"):  # A clearer error than SQLite's for a missing or locked file.
+        pass
+    connection = _open_readonly(path)
+    try:
+        # One read transaction keeps the summary and rows consistent while recording.
+        connection.execute("BEGIN")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(records)")}
+        if not {"id", "record_type", "at", "valid", *_METRICS} <= columns or not list(
+                connection.execute("PRAGMA table_info(metadata)")):
+            raise NotARecordingError(f"Not a PRU recording: {path}")
+        metadata = {key: json.loads(value)
+                    for key, value in connection.execute("SELECT key, value FROM metadata")}
+        rows = list(_measurements(connection))
+        failed = connection.execute("SELECT count(*) FROM records"
+                                    " WHERE record_type='dynamic' AND valid IS NOT 1").fetchone()[0]
+        started = metadata.get("started_at")
+        ended = metadata.get("ended_at")
+        if not ended:  # Still recording, or the program never finished the file.
+            last = connection.execute("SELECT at FROM records ORDER BY id DESC LIMIT 1").fetchone()
+            ended = last[0] if last else None
+        started = _local_time(started) if started else None
+        duration = (_local_time(ended) - started).total_seconds() if started and ended else 0
+        name = metadata.get("device_name") or metadata.get("device_address") or "未知"
+        return Recording(path, str(name), started, max(0, duration), failed, rows)
+    finally:
+        connection.close()
+
+
+def _with_alert_meaning(row):
+    """Insert the pru_alert text right after its number; rows start with the time."""
+    end = _METRICS.index("pru_alert") + 2
+    return (*row[:end], dynamic_alert_text(row[end - 1]), *row[end:])
+
+
+def export_recording_csv(source, destination):
+    """One row per successful reading: local time and the metrics, nothing else. Blocking."""
+    destination = Path(destination).expanduser().resolve()
+    connection = _open_readonly(source)
+    created = False
+    try:
+        connection.execute("BEGIN")
+        with destination.open("x", encoding="utf-8-sig", newline="") as stream:
+            created = True
+            writer = csv.writer(stream)
+            header = list(("time", *_METRICS))
+            header.insert(header.index("pru_alert") + 1, "pru_alert_meaning")
+            writer.writerow(header)
+            writer.writerows(map(_with_alert_meaning, _measurements(connection)))
+        return destination
+    except BaseException:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise
+    finally:
+        connection.close()
 
 
 class SessionRecorder:
@@ -261,7 +362,7 @@ class SessionRecorder:
             raise RuntimeError(self.error)
 
     def _reader(self):
-        connection = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=1)
+        connection = _open_readonly(self.path)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -285,37 +386,6 @@ class SessionRecorder:
         finally:
             connection.close()
 
-    @staticmethod
-    def _csv_safe(value):
-        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-            return "'" + value
-        return value
-
-    def _export_csv(self, destination):
-        destination = Path(destination).expanduser().resolve()
-        connection = self._reader()
-        created = False
-        try:
-            connection.execute("BEGIN")
-            with destination.open("x", encoding="utf-8-sig", newline="") as stream:
-                created = True
-                writer = csv.writer(stream)
-                columns = ("id", *_COLUMNS)
-                writer.writerow(columns)
-                metadata = {row["key"]: json.loads(row["value"]) for row in connection.execute("SELECT * FROM metadata")}
-                metadata_row = {"record_type": "metadata", "at": self.started_at,
-                                "data_json": json.dumps(metadata, ensure_ascii=False)}
-                writer.writerow([self._csv_safe(metadata_row.get(column, "")) for column in columns])
-                for row in connection.execute("SELECT * FROM records ORDER BY id"):
-                    writer.writerow([self._csv_safe(row[column]) for column in columns])
-            return destination
-        except BaseException:
-            if created:
-                destination.unlink(missing_ok=True)
-            raise
-        finally:
-            connection.close()
-
     async def export_csv(self, destination):
         await self.flush()
-        return await asyncio.to_thread(self._export_csv, destination)
+        return await asyncio.to_thread(export_recording_csv, self.path, destination)

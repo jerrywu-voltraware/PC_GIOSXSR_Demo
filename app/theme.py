@@ -21,7 +21,7 @@ def apply_theme(app):
         QPushButton:hover { background: #c8e3e0; }
         QPushButton:checked { background: #116360; color: white; }
         QPushButton:disabled { color: #879697; background: #eef0f0; border-color: #d5dada; }
-        QComboBox { padding: 5px; min-height: 22px; }
+        QComboBox { padding: 5px 20px 5px 5px; min-height: 22px; }
         QTreeWidget, QPlainTextEdit, QListWidget { background: white; border: 1px solid #d2e0e0; }
         QHeaderView::section { background: #e0eeee; padding: 5px; border: none; }
     """)

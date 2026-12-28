@@ -66,7 +66,7 @@ async def smoke(app):
     assert controller.results["control"].label == "DISABLE"
     window.pru_page.live_btn.click()
     assert controller.live_state == "pausedByUser"
-    window.pru_page.interval_combo.setCurrentIndex(0)
+    window.pru_page.interval_combo.setCurrentIndex(window.pru_page.interval_combo.findData(.5))
     assert controller.poll_interval == .5
     output = Path(os.environ.get('GIOS_TEST_ARTIFACTS', Path(__file__).resolve().parents[1] / 'artifacts'))
     output.mkdir(exist_ok=True)

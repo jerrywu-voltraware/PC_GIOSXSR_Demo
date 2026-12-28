@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
 from qasync import asyncSlot
 
 from ..ble_manager import BleManager
+from .modal import run_modal
 
 
 def _props_to_string(c) -> str:
@@ -79,7 +80,7 @@ class InfoPage(QWidget):
             if len(services) > 2 and services[2].characteristics:
                 self._notify_task = asyncio.create_task(self._enable_info_notify(services[2].characteristics[0].uuid))
         except Exception as e:
-            QMessageBox.warning(self, "錯誤", f"載入 services 失敗：{e}")
+            await run_modal(QMessageBox.warning, self, "錯誤", f"載入 services 失敗：{e}")
             self.status_label.setText("載入失敗")
 
     def showEvent(self, event) -> None:

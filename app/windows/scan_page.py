@@ -10,6 +10,7 @@ from qasync import asyncSlot
 
 from ..ble_manager import BleManager
 from ..diagnostics import diagnostics_log_path, write_diagnostic
+from .modal import run_modal
 
 
 class ScanPage(QWidget):
@@ -133,7 +134,7 @@ class ScanPage(QWidget):
             )
             self.status_label.setText(f"找到 {len(self._results)} 個裝置。雙擊或選取後按「連線」。")
         except Exception as e:
-            QMessageBox.warning(self, "掃描失敗", f"無法掃描：{e}\n\n請確認藍牙已開啟。")
+            await run_modal(QMessageBox.warning, self, "掃描失敗", f"無法掃描：{e}\n\n請確認藍牙已開啟。")
             self.status_label.setText("掃描失敗")
         finally:
             self.progress.setVisible(False)
@@ -164,7 +165,7 @@ class ScanPage(QWidget):
             self.status_label.setText(f"已連線 {name}")
             self.device_connected.emit(address, name)
         except Exception as e:
-            QMessageBox.warning(self, "連線失敗", f"連線失敗：{e}")
+            await run_modal(QMessageBox.warning, self, "連線失敗", f"連線失敗：{e}")
             self.status_label.setText("連線失敗")
         finally:
             self._device_action_busy = False

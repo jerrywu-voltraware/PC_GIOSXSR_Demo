@@ -49,6 +49,7 @@ class PruController:
     notify_delay = .5
     reconnect_backoff = (0, 2, 4)
     watch_window = 3
+    link_settle = 1
 
     def __init__(self, ble, changed=lambda: None, alert_snack=lambda alert: None,
                  link_event=lambda entry: None):
@@ -63,6 +64,7 @@ class PruController:
         self.foreground = True
         self.poll_interval = 1.
         self.failures = 0
+        self.auto_paused = False
         self.static = self.dynamic = None
         self.static_error = self.dynamic_error = ""
         self.static_updated = self.dynamic_updated = None
@@ -96,14 +98,18 @@ class PruController:
             return "pausedLink"
         if not self.foreground and not self.recording:
             return "pausedBackground"
-        if self.failures >= 5:
+        if self.auto_paused:
             return "pausedFailures"
         return "running"
 
     @property
     def is_stale(self):
         return (self.live_state == "running" and self.dynamic_updated is not None
-                and time.monotonic() - self.dynamic_updated > 3 * self.poll_interval)
+                and time.monotonic() - self.dynamic_updated > max(1.5, 3 * self.poll_interval))
+
+    @property
+    def _needs_fast_link(self):
+        return self.poll_interval < .2
 
     def _emit(self):
         if not self.disposed:
@@ -255,6 +261,8 @@ class PruController:
                 self.link_state = "ready"
                 self.link_error = ""
                 self._emit_link("已重新連線", f"第 {attempt}/3 次", "success")
+                if self._needs_fast_link:  # A new connection starts at the default interval.
+                    self._spawn(self._apply_link_speed())
                 self._maybe_loop()
                 await self.refresh_static()
                 return
@@ -298,6 +306,7 @@ class PruController:
             self.dynamic_updated = observed_monotonic
             self.dynamic_error = ""
             self.failures = 0
+            self.auto_paused = False
             if self.recording:
                 self.recorder.record_sample(self.dynamic, at=observed_at, monotonic=observed_monotonic)
             for group, (baseline, timer) in list(self._watches.items()):
@@ -318,8 +327,10 @@ class PruController:
             if self.recording:
                 self.recorder.record_sample(raw=raw, error=self.dynamic_error)
             self._log("Dynamic 讀取失敗", self.dynamic_error, kind="read", level="error", raw=raw)
-            if self.failures == 5:
-                self._log("收集已自動暫停", "連續 5 次讀取失敗；請確認連線後手動恢復收集",
+            # Five in a row; faster polling must not give up sooner than 500 ms polling does.
+            if not self.auto_paused and self.failures >= max(5, round(2.5 / self.poll_interval)):
+                self.auto_paused = True
+                self._log("收集已自動暫停", f"連續 {self.failures} 次讀取失敗；請確認連線後手動恢復收集",
                           kind="collection", level="warning")
         finally:
             self.dynamic_loading = False
@@ -333,6 +344,7 @@ class PruController:
         self.user_wants_live = on
         if on:
             self.failures = 0
+            self.auto_paused = False
         if changed:
             self._log("恢復收集" if on else "暫停收集", f"輪詢間隔 {self.poll_interval:g} s", kind="collection")
         self._emit()
@@ -348,11 +360,21 @@ class PruController:
         self._maybe_loop()
 
     def set_poll_interval(self, interval):
-        if interval in (.5, 1, 2):
+        if interval in (.1, .2, .5, 1, 2):
             if self.poll_interval != interval:
                 self._log("更新輪詢間隔", f"{self.poll_interval:g} → {interval:g} s", kind="collection")
+            was_fast = self._needs_fast_link
             self.poll_interval = interval
+            if self._needs_fast_link != was_fast:
+                self._spawn(self._apply_link_speed())
             self._emit()
+
+    async def _apply_link_speed(self):
+        self.ble.prefer_fast_link(self._needs_fast_link)
+        await asyncio.sleep(self.link_settle)  # Windows negotiates in the background.
+        interval = self.ble.link_interval_ms()
+        self._log("BLE 連線間隔", f"目前 {interval:g} ms" if interval else "Windows 未提供，無法確認")
+        self._emit()
 
     def _maybe_loop(self):
         if self.disposed or self.live_state != "running":
@@ -361,10 +383,13 @@ class PruController:
             self._loop_task = self._spawn(self._run_loop())
 
     async def _run_loop(self):
+        due = time.monotonic()
         while not self.disposed and self.live_state == "running":
-            start = time.monotonic()
             await self.refresh_dynamic()
-            await asyncio.sleep(max(0, self.poll_interval - (time.monotonic() - start)))
+            # Count from the due time: late timers must not add up, slow reads must not burst.
+            now = time.monotonic()
+            due = max(due + self.poll_interval, now)
+            await asyncio.sleep(due - now)
 
     async def send(self, group, label):
         uuid = UUID_PTU_STATIC_PARAM if group == "ptu" else UUID_PRU_CONTROL
@@ -463,6 +488,8 @@ class PruController:
         try:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
             async with self._lock:
+                if self._needs_fast_link:
+                    self.ble.prefer_fast_link(False)
                 await self.ble.disable_all_notify()
         finally:
             await self.stop_recording()

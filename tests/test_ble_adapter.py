@@ -1,7 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, Mock
 
 from app.ble_manager import BleManager
 from app.constants import UUID_PRU_CONTROL, UUID_PRU_STATIC_READ
@@ -64,6 +64,29 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await controller.close()
                 await ble.disconnect_all()
+
+    async def test_link_speed_request_is_best_effort(self):
+        with patch("app.ble_manager.BleakClient", Client), patch("app.ble_manager.write_diagnostic"), \
+                patch("app.ble_manager.write_exception") as logged:
+            ble = BleManager()
+            ble.prefer_fast_link(True)  # Not connected: nothing to do.
+            await ble.connect("A")
+            device = Mock()
+            device.get_connection_parameters.return_value.connection_interval = 12
+            ble.client._backend = SimpleNamespace(_requester=device)
+            ble.prefer_fast_link(True)
+            ble.prefer_fast_link(False)
+            asked = [call.args[0].max_connection_interval * 1.25
+                     for call in device.request_preferred_connection_parameters.call_args_list]
+            self.assertEqual(asked, [15, 60])
+            self.assertEqual(ble.link_interval_ms(), 15)
+            logged.assert_not_called()
+            device.request_preferred_connection_parameters.side_effect = OSError("not supported")
+            device.get_connection_parameters.side_effect = OSError("not supported")
+            ble.prefer_fast_link(True)
+            logged.assert_called_once()
+            self.assertIsNone(ble.link_interval_ms())
+            await ble.disconnect_all()
 
     async def test_shutdown_cancels_pending_connection_and_closes_local_client(self):
         started = asyncio.Event()
