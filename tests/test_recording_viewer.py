@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -187,6 +188,37 @@ class RecordingViewerTests(unittest.IsolatedAsyncioTestCase):
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         self.assertTrue(sip.isdeleted(viewer))
         self.assertFalse([w for w in QApplication.topLevelWidgets() if w.isVisible()])
+
+    async def test_closing_main_window_during_an_export_finishes_it_without_an_error(self):
+        await self.make_recording()
+        viewer = await self.window.open_recording(self.path)
+        other = await self.window.open_recording(self.path)
+        destination = self.folder / 'export.csv'
+        release = threading.Event()
+
+        def slow_export(*args):
+            release.wait(5)
+            return export_recording_csv(*args)
+
+        module = 'app.windows.recording_viewer.'
+        with patch(module + 'export_recording_csv', slow_export), \
+                patch(module + 'QFileDialog.getSaveFileName', return_value=(str(destination), '')), \
+                patch.object(QMessageBox, 'warning') as warning:
+            exporting = viewer._export_csv()
+            while not viewer._export_task:
+                await asyncio.sleep(0)
+            closing_window = asyncio.ensure_future(self.window._shutdown())
+            await asyncio.sleep(.05)
+            self.assertFalse(closing_window.done())
+            release.set()
+            while not closing_window.done():
+                QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+                await asyncio.sleep(0)
+            await exporting
+        warning.assert_not_called()
+        self.assertEqual(len(destination.read_text('utf-8-sig').splitlines()), 3)
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        self.assertTrue(sip.isdeleted(viewer) and sip.isdeleted(other))
 
 
 if __name__ == '__main__':

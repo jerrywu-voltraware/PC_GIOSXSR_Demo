@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 import sqlite3
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QIcon, QKeySequence
 from PyQt6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QMessageBox, QLabel, QPushButton, QFileDialog
@@ -296,7 +297,8 @@ class MainWindow(QMainWindow):
         for viewer in viewers:
             try:
                 await viewer.wait_export()
-                viewer.close()
+                if not sip.isdeleted(viewer):  # A hidden viewer deletes itself after exporting.
+                    viewer.close()
             except Exception as exc:
                 errors.append(str(exc))
         try:
