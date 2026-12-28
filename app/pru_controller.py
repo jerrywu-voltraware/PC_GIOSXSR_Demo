@@ -323,12 +323,16 @@ class PruController:
                     self._finish_watch(group, response)
         except Exception as exc:
             self.dynamic_error = friendly_error(exc, 5)
+            if not self.failures:
+                self._failing_since = time.monotonic()
             self.failures += 1
             if self.recording:
                 self.recorder.record_sample(raw=raw, error=self.dynamic_error)
             self._log("Dynamic 讀取失敗", self.dynamic_error, kind="read", level="error", raw=raw)
-            # Five in a row; faster polling must not give up sooner than 500 ms polling does.
-            if not self.auto_paused and self.failures >= max(5, round(2.5 / self.poll_interval)):
+            # Five in a row. Fast polling gets there in no time, so it must also have failed for
+            # as long as 500 ms polling would: a short glitch must not end a recording.
+            if (not self.auto_paused and self.failures >= 5 and
+                    (self.poll_interval >= .5 or time.monotonic() - self._failing_since >= 2.4)):
                 self.auto_paused = True
                 self._log("收集已自動暫停", f"連續 {self.failures} 次讀取失敗；請確認連線後手動恢復收集",
                           kind="collection", level="warning")
@@ -360,7 +364,7 @@ class PruController:
         self._maybe_loop()
 
     def set_poll_interval(self, interval):
-        if interval in (.1, .2, .5, 1, 2):
+        if interval in (.1, .2, .5, 1, 2) and not self.disposed:
             if self.poll_interval != interval:
                 self._log("更新輪詢間隔", f"{self.poll_interval:g} → {interval:g} s", kind="collection")
             was_fast = self._needs_fast_link

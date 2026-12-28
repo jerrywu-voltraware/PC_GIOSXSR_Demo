@@ -6,6 +6,7 @@ import re
 import struct
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.constants import *
 from app.protocol import parse_pru_dynamic, parse_pru_static
@@ -192,23 +193,27 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
     async def test_fast_polling_tolerates_failures_as_long_as_500_ms_polling(self):
         await self.ready_paused()
         self.c.set_poll_interval(.1)
-        self.ble.fail_reads = True
         self.c.user_wants_live = True
         self.c._maybe_loop = lambda: None  # Count reads here instead of in the loop.
-        for _ in range(24):
-            await self.c.refresh_dynamic()
-        self.assertEqual(self.c.live_state, "running")
-        for _ in range(3):
-            await self.c.refresh_dynamic()
-        self.assertEqual(self.c.live_state, "pausedFailures")
-        paused = [e for e in self.c.log if e.title == "收集已自動暫停"]
-        self.assertEqual([e.detail[:7] for e in paused], ["連續 25 次"])
-        for interval in (1, .1):  # Only a good read or the user resumes collection.
-            self.c.set_poll_interval(interval)
-            self.assertEqual(self.c.live_state, "pausedFailures")
-        self.ble.fail_reads = False
-        await self.c.refresh_dynamic()
-        self.assertEqual((self.c.live_state, self.c.failures), ("running", 0))
+        now = [0.]
+        with patch("app.pru_controller.time", SimpleNamespace(monotonic=lambda: now[0])):
+            for seconds_per_read, expected in ((.1, 25), (5, 5)):  # Refused at once; timing out.
+                self.ble.fail_reads = True
+                for _ in range(40):
+                    if self.c.live_state != "running":
+                        break
+                    now[0] += seconds_per_read
+                    await self.c.refresh_dynamic()
+                self.assertEqual((self.c.live_state, self.c.failures), ("pausedFailures", expected))
+                await self.c.refresh_dynamic()
+                for interval in (1, .1):  # Only a good read or the user resumes collection.
+                    self.c.set_poll_interval(interval)
+                    self.assertEqual(self.c.live_state, "pausedFailures")
+                self.ble.fail_reads = False
+                await self.c.refresh_dynamic()
+                self.assertEqual((self.c.live_state, self.c.failures), ("running", 0))
+        paused = [e.detail.split(" 次")[0] for e in reversed(self.c.log) if e.title == "收集已自動暫停"]
+        self.assertEqual(paused, ["連續 25", "連續 5"])
 
     async def test_background_and_poll_choices(self):
         await self.ready_paused()
@@ -243,6 +248,8 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.c.set_poll_interval(.1)
         await requests()
         await self.c.close()
+        self.assertEqual(await requests(), [True, True, False, True, False])
+        self.c.set_poll_interval(1)  # The page resets its selector after closing.
         self.assertEqual(await requests(), [True, True, False, True, False])
 
     async def test_reconnect_three_attempts_and_manual_retry(self):
