@@ -9,7 +9,7 @@ Windows 桌面版 GIOS BLE SR 工具。以本專案 `gios040Xsr_demo/lib` 手機
 - 視窗、工作列與 EXE 圖示使用專案 `1024.png`。
 - 設備資訊：Service / Characteristic / Properties，與手機相同的延遲通知訂閱。
 - PRU：2 組 PTU / 14 組 Control 指令、快速 Enable/Disable、Static / Dynamic 解析、有效性位元、電壓門檻、原始封包與事件紀錄。
-- 100 ms / 200 ms / 500 ms / 1 s / 2 s 循序輪詢（選 100 ms 時會請 Windows 11 縮短 BLE 連線間隔）、連續 5 次讀取失敗自動暫停（100／200 ms 時約 2.5 秒）、0/2/4 s 三次自動重連；紀錄期間切頁／最小化持續收集，未紀錄時維持原最小化暫停行為。
+- 100 ms / 200 ms / 500 ms / 1 s / 2 s 循序輪詢（選 100 ms 時會請 Windows 11 縮短 BLE 連線間隔）、連續讀取失敗自動暫停（500 ms 以上為 5 次，100／200 ms 約 2.5 秒）、0/2/4 s 三次自動重連；紀錄期間切頁／最小化持續收集，未紀錄時維持原最小化暫停行為。
 - 指令寫入狀態與 3 s 回應觀察；畫面提示每 5 s 最多一次，即時緩衝保留最近 1000 筆事件，開始紀錄後完整事件持續寫入 SQLite。
 - PRU Alert 八個旗標個別分色、通知詳細視窗、事件等級；寫入失敗可重送原指令，讀取逾時明確顯示原因。
 - 桌面分區配置：四個即時數值、指令側欄及可調高度的事件區；靜態資訊、工程詳情及 RAW 可收合。
@@ -21,7 +21,7 @@ Windows 桌面版 GIOS BLE SR 工具。以本專案 `gios040Xsr_demo/lib` 手機
 
 ### Debug 工作台第一階段（2026-10-13）
 
-發布建置位於 `dist/v0.1.8/PC_GIOSXSR_Demo.exe`；GitHub 下載入口為 [Releases](https://github.com/jerrywu-voltraware/PC_GIOSXSR_Demo/releases)。請先關閉舊程式，再開啟新版。
+執行檔建置位於 `dist/v0.1.9/PC_GIOSXSR_Demo.exe`；已發布版本的下載入口為 [Releases](https://github.com/jerrywu-voltraware/PC_GIOSXSR_Demo/releases)。請先關閉舊程式，再開啟新版。
 
 1. 連線裝置後開啟「除錯工作台」，按「開始紀錄」選擇新的 `.sqlite` 檔；既有檔案不會被覆寫。
 2. 狀態列分別顯示收集與保存狀態。只有實際提交到 SQLite 的量測才計入「已存」；讀取失敗或存檔失敗會明確提示。
@@ -43,7 +43,7 @@ py -3 -m pip install -r requirements.txt
 py -3 -X utf8 main.py
 ```
 
-v0.1.8 執行檔位於 `dist/v0.1.8/PC_GIOSXSR_Demo.exe`；2026-10-02 的 `dist/pru_parity_20261002/PC_GIOSXSR_Demo.exe` 及原 `dist/v0.1.7/PC_GIOSXSR_Demo.exe` 均保留。
+v0.1.9 執行檔位於 `dist/v0.1.9/PC_GIOSXSR_Demo.exe`，舊版仍保留在 `dist/v0.1.8/`、`dist/v0.1.7/` 與 `dist/pru_parity_20261002/`。v0.1.8 按下「開始紀錄」或「匯出 CSV」後會停止收集，請改用 v0.1.9。
 
 從舊版升級時仍由舊版內建的更新器安裝；若重啟後版本沒變，請關閉所有舊程式，再從 Releases 手動下載新版 EXE。更新相關紀錄位於 `%TEMP%\PC_GIOSXSR_Demo-apply-update.log`。
 
@@ -61,10 +61,10 @@ py -3 -X utf8 main.py --ble-scan-smoke
 
 Windows 由 WinRT 協商 MTU，無 Android `requestMtu` 呼叫；OTA 仍按實際 MTU 使用手機版分包公式、9-byte 交握、8 包 ACK、XOR checksum 與錯誤碼 15/240 重送。
 
-實體 PRU 的讀寫、斷電重連、OTA 燒錄和重啟後版本尚未驗證。OTA 途中斷線沿用手機返回掃描流程，但 PC 不將單純斷線顯示為韌體驗證成功，請重連後確認版本。空韌體與短 ACK 會顯示明確錯誤。
+實體 PRU 已驗證連線與 200 ms／100 ms 收集（2026-12-28）；斷電重連、OTA 燒錄和重啟後版本尚未驗證。OTA 途中斷線沿用手機返回掃描流程，但 PC 不將單純斷線顯示為韌體驗證成功，請重連後確認版本。空韌體與短 ACK 會顯示明確錯誤。
 
 ## 打包
 
 ```powershell
-py -3 -X utf8 -m PyInstaller --noconfirm --distpath dist\v0.1.8 --workpath build\v0.1.8 PC_GIOSXSR_Demo.spec
+py -3 -X utf8 -m PyInstaller --noconfirm --distpath dist\v0.1.9 --workpath build\v0.1.9 PC_GIOSXSR_Demo.spec
 ```
